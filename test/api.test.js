@@ -155,3 +155,27 @@ test('unknown routes and broken JSON give clean errors', async () => {
   });
   assert.equal(response.status, 400);
 });
+
+test('only our website may call the API from a browser', async () => {
+  const ask = (origin) =>
+    fetch(`${base}/orders`, {
+      method: 'OPTIONS',
+      headers: {
+        origin,
+        'access-control-request-method': 'POST',
+        'access-control-request-headers': 'authorization,content-type',
+      },
+    });
+  const site = 'https://momma-app-2cff7.web.app';
+  const ours = await ask(site);
+  assert.equal(ours.status, 204);
+  assert.equal(ours.headers.get('access-control-allow-origin'), site);
+  assert.match(ours.headers.get('access-control-allow-headers'), /Authorization/);
+  for (const other of ['https://evil.example', `${site}.evil.example`, 'http://localhost.evil.example:80']) {
+    assert.equal((await ask(other)).headers.get('access-control-allow-origin'), null, other);
+  }
+  // الأخطاء كمان لازم يقدر الموقع يقرأها.
+  const refused = await fetch(`${base}/orders`, { method: 'POST', headers: { origin: site } });
+  assert.equal(refused.status, 401);
+  assert.equal(refused.headers.get('access-control-allow-origin'), site);
+});

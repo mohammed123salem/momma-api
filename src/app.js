@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 
 import { requireUser } from './auth.js';
+import { cors } from './cors.js';
 import { ApiError, errorHandler } from './errors.js';
 import { cancelOrder, createOrder, listProducts, rateOrder } from './store.js';
 import { newOrder, newRating, orderId, parse } from './validation.js';
@@ -14,6 +15,7 @@ export function createApp({ db, auth }) {
   if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY));
 
   app.use(helmet()); // ترويسات حماية جاهزة
+  app.use(cors);
   app.use(express.json({ limit: '50kb' }));
 
   // للتأكد إن السيرفر شغال. افتحها بالمتصفح.
