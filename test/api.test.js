@@ -146,6 +146,73 @@ test('an order is rated once, after delivery', async () => {
   assert.equal((await rate(1)).status, 409);
 });
 
+test('an order takes from stock, and never more than there is', async () => {
+  db.data.products.dress.stock = { S: 9, M: 3 }; // tee بدون مخزون، يعني بدون حد
+  assert.equal((await place()).status, 201);
+  assert.equal((await place()).status, 200); // إعادة المحاولة ما بتخصم مرتين
+  assert.deepEqual(db.data.products.dress.stock, { S: 9, M: 2 });
+  assert.equal(db.data.products.tee.stock, undefined);
+
+  // نفس المقاس بسطرين: لازم ينجمعوا.
+  const line = { productId: 'dress', size: 'M', quantity: 2 };
+  const requestId = ID.replace('A', 'B');
+  const tooMany = await place({ requestId, items: [line, { ...line, quantity: 1 }], expectedTotal: 197 });
+  assert.equal(tooMany.status, 409);
+  assert.equal(tooMany.json.error.code, 'out_of_stock');
+  assert.equal(db.data.orders[requestId], undefined);
+  assert.equal(db.data.products.dress.stock.M, 2);
+
+  assert.equal((await place({ requestId, items: [line], expectedTotal: 133 })).status, 201);
+  assert.equal(db.data.products.dress.stock.M, 0);
+});
+
+test('cancelling puts the items back once', async () => {
+  db.data.products.dress.stock = { M: 3 };
+  await place();
+  db.data.products.tee.stock = { L: 5 }; // انضاف بعد الطلب، فما لازم يزيد
+  const cancel = () => call('POST', `/orders/${ID}/cancel`, { token: 'sara' });
+  assert.equal((await cancel()).status, 200);
+  assert.equal((await cancel()).status, 409);
+  assert.equal(db.data.products.dress.stock.M, 3);
+  assert.equal(db.data.products.tee.stock.L, 5);
+});
+
+test('cancelling works after a product is deleted', async () => {
+  db.data.products.dress.stock = { M: 3 };
+  await place();
+  delete db.data.products.dress;
+  const { json } = await call('POST', `/orders/${ID}/cancel`, { token: 'sara' });
+  assert.equal(json.order.status, 'cancelled');
+});
+
+test('only admins set the status, and stock follows', async () => {
+  db.data.admins = { omar: {} };
+  db.data.products.dress.stock = { M: 1 };
+  await place();
+  const set = (status, token = 'omar') =>
+    call('POST', `/orders/${ID}/status`, { token, body: { status } });
+  const stock = () => db.data.products.dress.stock.M;
+
+  assert.equal((await set('delivered', 'sara')).json.error.code, 'forbidden');
+  assert.equal((await set('lost')).status, 400);
+  assert.equal((await set('onTheWay')).json.order.status, 'onTheWay');
+  assert.equal(stock(), 0);
+  await set('cancelled');
+  await set('cancelled');
+  assert.equal(stock(), 1);
+  await set('preparing');
+  assert.equal(stock(), 0);
+  await set('cancelled');
+  db.data.products.dress.stock.M = 0; // انباعت لحدا ثاني
+  assert.equal((await set('preparing')).json.error.code, 'out_of_stock');
+  assert.equal(db.data.orders[ID].status, 'cancelled');
+  const missing = await call('POST', `/orders/${ID.replace('A', 'Z')}/status`, {
+    token: 'omar',
+    body: { status: 'delivered' },
+  });
+  assert.equal(missing.status, 404);
+});
+
 test('unknown routes and broken JSON give clean errors', async () => {
   assert.equal((await call('GET', '/nope')).json.error.code, 'not_found');
   const response = await fetch(`${base}/orders`, {

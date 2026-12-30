@@ -42,6 +42,8 @@ export async function createOrder(db, user, input, now = new Date()) {
         throw new ApiError(400, 'invalid_size', `Size ${item.size} is not available.`);
       }
       return {
+        // بنتذكر إذا القطعة انخصمت من المخزون، عشان نرجّعها لو انلغى الطلب.
+        stocked: product.stock?.[item.size] !== undefined,
         product: item.productId,
         name: product.name,
         nameAr: product.nameAr ?? product.name,
@@ -59,6 +61,8 @@ export async function createOrder(db, user, input, now = new Date()) {
       throw new ApiError(409, 'price_changed', `The total is now ${total}.`);
     }
 
+    const stock = moveStock(products, items, -1);
+
     const order = {
       userId: user.uid,
       number: `M-${input.requestId.slice(0, 6).toUpperCase()}`,
@@ -75,40 +79,103 @@ export async function createOrder(db, user, input, now = new Date()) {
       review: '',
     };
     tx.set(orderRef, order);
+    writeStock(db, tx, stock);
     tx.set(userRef, { cart: [] }, { merge: true });
     return { created: true, order: toJson(input.requestId, order) };
   });
 }
 
 export function cancelOrder(db, user, id) {
-  return updateOwnOrder(db, user, id, (order) => {
+  return changeOrder(db, id, async (tx, order) => {
+    checkOwner(order, user);
     if (order.status !== 'preparing') {
       throw new ApiError(409, 'not_cancellable', 'This order can no longer be cancelled.');
     }
-    return { status: 'cancelled' };
+    return changeStatus(db, tx, order, 'cancelled');
   });
 }
 
 export function rateOrder(db, user, id, { rating, review }) {
-  return updateOwnOrder(db, user, id, (order) => {
+  return changeOrder(db, id, async (tx, order) => {
+    checkOwner(order, user);
     if (order.status !== 'delivered' || order.rating !== null) {
       throw new ApiError(409, 'not_ratable', 'This order cannot be rated.');
     }
-    return { rating, review };
+    return { changes: { rating, review } };
   });
 }
 
-async function updateOwnOrder(db, user, id, change) {
+// للمدير بس. لازم يمر من السيرفر، لأن الإلغاء بيرجّع القطع للمخزون.
+export function setOrderStatus(db, user, id, status) {
+  return changeOrder(db, id, async (tx, order) => {
+    const admin = await tx.get(db.collection('admins').doc(user.uid));
+    if (!admin.exists) throw new ApiError(403, 'forbidden', 'Only admins can do this.');
+    if (!order) throw notFound();
+    return changeStatus(db, tx, order, status);
+  });
+}
+
+// ---------- المخزون ----------
+// شكله بالمنتج: stock: { S: 5, M: 0 }. المقاس اللي مش مكتوب ما إله حد.
+
+// direction: ‏1- بيخصم من المخزون، و 1 بيرجّع عليه.
+// ما بتكتب إشي، بس بترجع المخزون الجديد لكل منتج تغيّر.
+function moveStock(products, items, direction) {
+  const result = new Map();
+  for (const item of items) {
+    if (!item.stocked) continue;
+    const stock = result.get(item.product) ?? { ...products.get(item.product)?.stock };
+    // المدير حذف المنتج أو شال الحد عن المقاس، فما في إشي نعدّله.
+    if (stock[item.size] === undefined) continue;
+    stock[item.size] += direction * item.quantity;
+    if (stock[item.size] < 0) {
+      throw new ApiError(409, 'out_of_stock', `Not enough of ${item.product}, size ${item.size}.`);
+    }
+    result.set(item.product, stock);
+  }
+  return result;
+}
+
+function writeStock(db, tx, changed) {
+  for (const [id, stock] of changed) {
+    tx.update(db.collection('products').doc(id), { stock });
+  }
+}
+
+// الإلغاء بيرجّع القطع، والرجوع عن الإلغاء بيخصمها من جديد.
+async function changeStatus(db, tx, order, status) {
+  const wasCancelled = order.status === 'cancelled';
+  const isCancelled = status === 'cancelled';
+  if (wasCancelled === isCancelled) return { changes: { status } };
+
+  const products = new Map();
+  for (const id of new Set(order.items.map((item) => item.product))) {
+    const doc = await tx.get(db.collection('products').doc(id));
+    if (doc.exists) products.set(id, doc.data());
+  }
+  return {
+    changes: { status },
+    stock: moveStock(products, order.items, isCancelled ? 1 : -1),
+  };
+}
+
+// ---------- مساعدات ----------
+
+const notFound = () => new ApiError(404, 'not_found', 'Order not found.');
+
+// طلب شخص ثاني بيرجّع 404 مش 403، عشان ما نأكد إنه موجود.
+function checkOwner(order, user) {
+  if (!order || order.userId !== user.uid) throw notFound();
+}
+
+async function changeOrder(db, id, decide) {
   const ref = db.collection('orders').doc(id);
   return db.runTransaction(async (tx) => {
-    const doc = await tx.get(ref);
-    // طلب شخص ثاني بيرجّع 404 مش 403، عشان ما نأكد إنه موجود.
-    if (!doc.exists || doc.data().userId !== user.uid) {
-      throw new ApiError(404, 'not_found', 'Order not found.');
-    }
-    const changes = change(doc.data());
+    const order = (await tx.get(ref)).data();
+    const { changes, stock = new Map() } = await decide(tx, order);
     tx.update(ref, changes);
-    return toJson(id, { ...doc.data(), ...changes });
+    writeStock(db, tx, stock);
+    return toJson(id, { ...order, ...changes });
   });
 }
 

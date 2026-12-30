@@ -25,6 +25,10 @@ export const newRating = z.object({
   review: z.string().trim().max(1000).default(''),
 });
 
+export const newStatus = z.object({
+  status: z.enum(['preparing', 'onTheWay', 'delivered', 'cancelled']),
+});
+
 export const orderId = z.string().regex(/^[A-Za-z0-9]{20}$/);
 
 export function parse(schema, data) {

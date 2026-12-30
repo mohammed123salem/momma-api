@@ -5,8 +5,8 @@ import helmet from 'helmet';
 import { requireUser } from './auth.js';
 import { cors } from './cors.js';
 import { ApiError, errorHandler } from './errors.js';
-import { cancelOrder, createOrder, listProducts, rateOrder } from './store.js';
-import { newOrder, newRating, orderId, parse } from './validation.js';
+import { cancelOrder, createOrder, listProducts, rateOrder, setOrderStatus } from './store.js';
+import { newOrder, newRating, newStatus, orderId, parse } from './validation.js';
 
 // بناء التطبيق منفصل عن تشغيله، عشان الفحوصات تستخدمه بدون سيرفر حقيقي.
 export function createApp({ db, auth }) {
@@ -54,6 +54,12 @@ export function createApp({ db, auth }) {
   orders.post('/:id/rating', async (req, res) => {
     const id = parse(orderId, req.params.id);
     res.json({ order: await rateOrder(db, req.user, id, parse(newRating, req.body)) });
+  });
+
+  orders.post('/:id/status', async (req, res) => {
+    const id = parse(orderId, req.params.id);
+    const { status } = parse(newStatus, req.body);
+    res.json({ order: await setOrderStatus(db, req.user, id, status) });
   });
 
   app.use('/orders', orders);
