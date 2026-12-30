@@ -1,0 +1,22 @@
+{
+  "name": "momma-api",
+  "version": "1.0.0",
+  "description": "REST API for the Momma store: products and orders",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "firebase-admin": "^14.7.0",
+    "helmet": "^9.0.0",
+    "zod": "^4.6.7"
+  }
+}

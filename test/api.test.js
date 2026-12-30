@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { after, before, beforeEach, test } from 'node:test';
+
+import { createApp } from '../src/app.js';
+import { FakeDb } from './fake-db.js';
+
+// شغّل الفحوصات بالأمر: npm test
+// بتستخدم قاعدة بيانات وهمية بالذاكرة، فما بتلمس متجرك الحقيقي.
+
+const ID = 'Abcdefghij0123456789';
+const users = {
+  sara: { uid: 'sara', email_verified: true },
+  omar: { uid: 'omar', email_verified: true },
+  unverified: { uid: 'new', email_verified: false },
+};
+const auth = {
+  async verifyIdToken(token) {
+    if (users[token]) return users[token];
+    throw Object.assign(new Error('bad token'), { code: 'auth/argument-error' });
+  },
+};
+
+const db = new FakeDb();
+let server;
+let base;
+
+before(async () => {
+  server = createApp({ db, auth }).listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  base = `http://localhost:${server.address().port}`;
+});
+after(() => server.close());
+
+beforeEach(() => {
+  db.data = {
+    products: {
+      dress: { name: 'Dress', nameAr: 'فستان', price: 64, sizes: ['S', 'M'], order: 1 },
+      tee: { name: 'Tee', nameAr: 'قميص', price: 28, sizes: ['L'], order: 0 },
+    },
+    users: { sara: { name: 'Sara', phone: '1', cart: [{ product: 'dress' }] } },
+    orders: {},
+  };
+});
+
+async function call(method, path, { token, body } = {}) {
+  const response = await fetch(base + path, {
+    method,
+    headers: {
+      'content-type': 'application/json',
+      ...(token && { authorization: `Bearer ${token}` }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  return { status: response.status, json: await response.json() };
+}
+
+const order = (changes = {}) => ({
+  requestId: ID,
+  items: [
+    { productId: 'dress', size: 'M', quantity: 1 },
+    { productId: 'tee', size: 'L', quantity: 2 },
+  ],
+  payment: 'cash',
+  address: '12 Sample Street',
+  expectedTotal: 125, // 64 + 28 * 2 + 5
+  ...changes,
+});
+const place = (changes, token = 'sara') =>
+  call('POST', '/orders', { token, body: order(changes) });
+
+test('products come sorted and need no sign in', async () => {
+  const { status, json } = await call('GET', '/products');
+  assert.equal(status, 200);
+  assert.deepEqual(json.products.map((p) => p.id), ['tee', 'dress']);
+});
+
+test('orders need a valid, verified user', async () => {
+  assert.equal((await call('POST', '/orders', { body: order() })).status, 401);
+  assert.equal((await place({}, 'forged')).status, 401);
+  assert.equal((await place({}, 'unverified')).json.error.code, 'email_not_verified');
+});
+
+test('the server sets the price and empties the cart', async () => {
+  const { status, json } = await place();
+  assert.equal(status, 201);
+  assert.equal(json.order.total, 125);
+  assert.equal(json.order.customer, 'Sara');
+  assert.equal(json.order.userId, undefined);
+  assert.deepEqual(db.data.users.sara, { name: 'Sara', phone: '1', cart: [] });
+});
+
+test('a price sent by the app is ignored', async () => {
+  const items = [{ productId: 'dress', size: 'M', quantity: 1, price: 1 }];
+  const cheap = await place({ items, expectedTotal: 6 });
+  assert.equal(cheap.status, 409);
+  assert.equal(cheap.json.error.code, 'price_changed');
+  assert.deepEqual(db.data.orders, {});
+  const fair = await place({ items, expectedTotal: 69 });
+  assert.equal(fair.json.order.items[0].price, 64);
+});
+
+test('retrying the same request makes one order', async () => {
+  assert.equal((await place()).status, 201);
+  assert.equal((await place()).status, 200);
+  assert.equal(Object.keys(db.data.orders).length, 1);
+  assert.equal((await place({}, 'omar')).json.error.code, 'conflict');
+});
+
+test('bad input is refused', async () => {
+  const item = { productId: 'dress', size: 'M', quantity: 1 };
+  for (const changes of [
+    { items: [] },
+    { items: [{ ...item, quantity: 0 }] },
+    { items: [{ ...item, quantity: 1.5 }] },
+    { items: [{ ...item, quantity: -3 }] },
+    { items: [{ ...item, size: 'XXL' }] },
+    { items: [{ ...item, productId: '../users/omar' }] },
+    { address: '   ' },
+    { payment: 'gold' },
+    { requestId: 'short' },
+  ]) {
+    assert.equal((await place(changes)).status, 400, JSON.stringify(changes));
+  }
+  const gone = await place({ items: [{ ...item, productId: 'hat' }] });
+  assert.equal(gone.json.error.code, 'product_gone');
+});
+
+test('only the owner cancels, and only before delivery', async () => {
+  await place();
+  const cancel = (token) => call('POST', `/orders/${ID}/cancel`, { token });
+  assert.equal((await cancel('omar')).status, 404);
+  db.data.orders[ID].status = 'onTheWay';
+  assert.equal((await cancel('sara')).json.error.code, 'not_cancellable');
+  db.data.orders[ID].status = 'preparing';
+  assert.equal((await cancel('sara')).json.order.status, 'cancelled');
+});
+
+test('an order is rated once, after delivery', async () => {
+  await place();
+  const rate = (rating) =>
+    call('POST', `/orders/${ID}/rating`, { token: 'sara', body: { rating, review: ' ok ' } });
+  assert.equal((await rate(5)).json.error.code, 'not_ratable');
+  db.data.orders[ID].status = 'delivered';
+  assert.equal((await rate(6)).status, 400);
+  assert.equal((await rate(5)).json.order.review, 'ok');
+  assert.equal((await rate(1)).status, 409);
+});
+
+test('unknown routes and broken JSON give clean errors', async () => {
+  assert.equal((await call('GET', '/nope')).json.error.code, 'not_found');
+  const response = await fetch(`${base}/orders`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{oops',
+  });
+  assert.equal(response.status, 400);
+});

@@ -1,0 +1,7 @@
+node_modules/
+.env
+# مفتاح سري: بيعطي صلاحية كاملة على المشروع. لا ترفعه ولا تبعته لحدا.
+service-account*.json
+*firebase-adminsdk*.json
+
+.idea/
