@@ -8,7 +8,20 @@ export class FakeDb {
       return { id, exists: value !== undefined, data: () => value && structuredClone(value) };
     };
     return {
-      doc: (id) => ({ name, id, read: () => read(id) }),
+      doc: (id) => ({
+        name,
+        id,
+        read: () => read(id),
+        delete: async () => delete this.data[name][id],
+      }),
+      get: async () => ({ docs: Object.keys(this.data[name] ?? {}).map(read) }),
+      where: (field, op, values) => ({
+        get: async () => ({
+          docs: Object.keys(this.data[name] ?? {})
+            .filter((id) => values.includes(this.data[name][id][field]))
+            .map(read),
+        }),
+      }),
       orderBy: (field) => ({
         get: async () => ({
           docs: Object.keys(this.data[name] ?? {})

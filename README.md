@@ -5,6 +5,7 @@ REST API for the Momma store, built with Node.js, Express and Firestore.
 - Firebase ID tokens checked on every order request
 - Prices read from the database, never from the app
 - Stock tracking: an order can never take more than there is, and cancelling puts it back
+- Push notifications: new orders for admins, status changes for customers
 - Safe retries: the same request never creates two orders
 - Input validation, rate limiting and one error format
 - Tests that run without touching the real database

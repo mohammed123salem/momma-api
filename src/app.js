@@ -5,12 +5,14 @@ import helmet from 'helmet';
 import { requireUser } from './auth.js';
 import { cors } from './cors.js';
 import { ApiError, errorHandler } from './errors.js';
+import { createNotifier } from './notify.js';
 import { cancelOrder, createOrder, listProducts, rateOrder, setOrderStatus } from './store.js';
 import { newOrder, newRating, newStatus, orderId, parse } from './validation.js';
 
 // بناء التطبيق منفصل عن تشغيله، عشان الفحوصات تستخدمه بدون سيرفر حقيقي.
-export function createApp({ db, auth }) {
+export function createApp({ db, auth, messaging }) {
   const app = express();
+  const notify = createNotifier({ db, messaging });
   // على الاستضافة في proxy واحد قدامنا، وهيك بنعرف عنوان المستخدم الحقيقي.
   if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY));
 
@@ -43,12 +45,15 @@ export function createApp({ db, auth }) {
 
   orders.post('/', async (req, res) => {
     const { created, order } = await createOrder(db, req.user, parse(newOrder, req.body));
+    if (created) notify.toAdmins('newOrder', order); // إعادة المحاولة ما بتبعت مرتين
     res.status(created ? 201 : 200).json({ order });
   });
 
   orders.post('/:id/cancel', async (req, res) => {
     const id = parse(orderId, req.params.id);
-    res.json({ order: await cancelOrder(db, req.user, id) });
+    const order = await cancelOrder(db, req.user, id);
+    notify.toAdmins('orderCancelled', order);
+    res.json({ order });
   });
 
   orders.post('/:id/rating', async (req, res) => {
@@ -59,7 +64,9 @@ export function createApp({ db, auth }) {
   orders.post('/:id/status', async (req, res) => {
     const id = parse(orderId, req.params.id);
     const { status } = parse(newStatus, req.body);
-    res.json({ order: await setOrderStatus(db, req.user, id, status) });
+    const { order, userId, changed } = await setOrderStatus(db, req.user, id, status);
+    if (changed) notify.toUser(userId, status, order);
+    res.json({ order });
   });
 
   app.use('/orders', orders);

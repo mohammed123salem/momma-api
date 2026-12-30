@@ -20,18 +20,41 @@ const auth = {
   },
 };
 
+// بتحفظ الإشعارات بدل ما تبعتها.
+let sent = [];
+const messaging = {
+  async sendEach(messages) {
+    sent.push(...messages);
+    return {
+      responses: messages.map(({ token }) =>
+        token === 'gone'
+          ? { error: { code: 'messaging/registration-token-not-registered' } }
+          : {},
+      ),
+    };
+  },
+};
+// الإشعار بينبعت بعد الرد، فبنستناه شوي.
+const notifications = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const result = sent.map((m) => `${m.token}: ${m.notification.title}`);
+  sent = [];
+  return result;
+};
+
 const db = new FakeDb();
 let server;
 let base;
 
 before(async () => {
-  server = createApp({ db, auth }).listen(0);
+  server = createApp({ db, auth, messaging }).listen(0);
   await new Promise((resolve) => server.once('listening', resolve));
   base = `http://localhost:${server.address().port}`;
 });
 after(() => server.close());
 
 beforeEach(() => {
+  sent = [];
   db.data = {
     products: {
       dress: { name: 'Dress', nameAr: 'فستان', price: 64, sizes: ['S', 'M'], order: 1 },
@@ -211,6 +234,49 @@ test('only admins set the status, and stock follows', async () => {
     body: { status: 'delivered' },
   });
   assert.equal(missing.status, 404);
+});
+
+test('each side is told what matters, in its own language', async () => {
+  db.data.admins = { omar: {} };
+  db.data.devices = {
+    omarPhone: { userId: 'omar', lang: 'ar' },
+    saraPhone: { userId: 'sara', lang: 'en' },
+    gone: { userId: 'sara', lang: 'en' },
+  };
+  const set = (status) =>
+    call('POST', `/orders/${ID}/status`, { token: 'omar', body: { status } });
+
+  await place();
+  await place(); // إعادة محاولة
+  assert.match(sent[0]?.notification.body ?? '', /M-ABCDEF.*\$125/);
+  assert.deepEqual(await notifications(), ['omarPhone: طلب جديد']);
+
+  await set('onTheWay');
+  assert.deepEqual(await notifications(), [
+    'saraPhone: Your order is on the way',
+    'gone: Your order is on the way',
+  ]);
+  assert.equal(db.data.devices.gone, undefined); // جهاز ميت، انحذف
+
+  await set('onTheWay'); // نفس الحالة، ما في داعي لإشعار
+  assert.deepEqual(await notifications(), []);
+
+  await set('preparing');
+  await notifications();
+  await call('POST', `/orders/${ID}/cancel`, { token: 'sara' });
+  assert.deepEqual(await notifications(), ['omarPhone: ألغى زبون طلبه']);
+});
+
+test('an order succeeds even when notifications fail', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(messaging, 'sendEach', async () => {
+    throw new Error('FCM is down');
+  });
+  db.data.admins = { omar: {} };
+  db.data.devices = { omarPhone: { userId: 'omar', lang: 'ar' } };
+  assert.equal((await place()).status, 201);
+  await notifications();
+  assert.equal(console.error.mock.callCount(), 1);
 });
 
 test('unknown routes and broken JSON give clean errors', async () => {

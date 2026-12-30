@@ -106,13 +106,17 @@ export function rateOrder(db, user, id, { rating, review }) {
 }
 
 // للمدير بس. لازم يمر من السيرفر، لأن الإلغاء بيرجّع القطع للمخزون.
-export function setOrderStatus(db, user, id, status) {
-  return changeOrder(db, id, async (tx, order) => {
+// بترجع كمان مين صاحب الطلب وهل الحالة تغيرت فعلًا، عشان الإشعار.
+export async function setOrderStatus(db, user, id, status) {
+  let result;
+  const order = await changeOrder(db, id, async (tx, order) => {
     const admin = await tx.get(db.collection('admins').doc(user.uid));
     if (!admin.exists) throw new ApiError(403, 'forbidden', 'Only admins can do this.');
     if (!order) throw notFound();
+    result = { userId: order.userId, changed: order.status !== status };
     return changeStatus(db, tx, order, status);
   });
+  return { order, ...result };
 }
 
 // ---------- المخزون ----------
