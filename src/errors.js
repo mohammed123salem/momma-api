@@ -8,8 +8,9 @@ export class ApiError extends Error {
 }
 
 // كل الأخطاء بتوصل لهون، وبتطلع بنفس الشكل: { error: { code, message } }
+// onUnexpected: بتنندى بس للأخطاء اللي ما توقعناها.
 // أربع معاملات لازم، هيك Express بيعرف إنها دالة أخطاء.
-export function errorHandler(error, req, res, next) {
+export const createErrorHandler = (onUnexpected) => (error, req, res, next) => {
   if (res.headersSent) return next(error);
 
   if (error instanceof ApiError) {
@@ -25,7 +26,8 @@ export function errorHandler(error, req, res, next) {
   }
   // خطأ مش متوقع: التفاصيل بتضل بالسيرفر، وما بنورجيها للمستخدم.
   console.error(error);
+  onUnexpected(error, req);
   return res
     .status(500)
     .json({ error: { code: 'server_error', message: 'Something went wrong.' } });
-}
+};

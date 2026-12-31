@@ -11,6 +11,15 @@ const couponCode = z
 
 export const couponCheck = z.object({ code: couponCode });
 
+// التطبيق بيقصّ النصوص الطويلة قبل ما يبعتها.
+export const newReport = z.object({
+  message: z.string().trim().min(1).max(500),
+  stack: z.string().max(4000).default(''),
+  where: z.string().max(200).default(''),
+  platform: z.string().regex(/^[\w ()]{1,30}$/),
+  version: z.string().regex(/^[\d.]{1,15}$/),
+});
+
 export const newOrder = z.object({
   requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
   items: z

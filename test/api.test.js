@@ -380,6 +380,48 @@ test('an order succeeds even when notifications fail', async (t) => {
   assert.equal(console.error.mock.callCount(), 1);
 });
 
+test('error reports are grouped, cleaned, and shown to the admin once', async () => {
+  db.data.admins = { omar: {} };
+  db.data.devices = { omarPhone: { userId: 'omar', lang: 'ar' } };
+  const report = {
+    message: 'Bad state 12 for sara@mail.com, 0599 123 456, users/Abcdefghij0123456789xyz',
+    stack: '#0 PaymentScreen (sara@mail.com)\n#1 main',
+    where: 'build',
+    platform: 'web (iOS)',
+    version: '3.7.0',
+  };
+  const send = (changes) => call('POST', '/errors', { body: { ...report, ...changes } });
+
+  assert.equal((await send()).status, 201); // بدون تسجيل دخول
+  await send({ message: report.message.replace('12', '13') });
+  assert.deepEqual(await notifications(), ['omarPhone: خطأ جديد في التطبيق']);
+  const saved = Object.values(db.data.errors);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].count, 2);
+  assert.equal(saved[0].message, 'Bad state 12 for [email], [number], users/[id]');
+  assert.doesNotMatch(saved[0].stack, /sara/);
+
+  await send({ version: '3.7.1' }); // رجع بنسخة ثانية، فهو تقرير جديد
+  assert.equal(Object.keys(db.data.errors).length, 2);
+  for (const bad of [{ message: '' }, { stack: 'x'.repeat(4001) }, { version: '<b>' }]) {
+    assert.equal((await send(bad)).status, 400);
+  }
+});
+
+test('an unexpected server error is reported, and hidden from the customer', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(db, 'collection', function (name) {
+    if (name === 'products') throw new Error('secret detail');
+    return FakeDb.prototype.collection.call(this, name);
+  });
+  const { status, json } = await call('GET', '/products');
+  assert.equal(status, 500);
+  assert.doesNotMatch(JSON.stringify(json), /secret/);
+  await notifications();
+  const [saved] = Object.values(db.data.errors);
+  assert.deepEqual([saved.message, saved.where, saved.platform], ['secret detail', 'GET /products', 'server']);
+});
+
 test('deleting an account removes the person and keeps the sale', async () => {
   const remove = () => call('POST', '/account/delete', { token: 'sara' });
   const other = ID.replace('A', 'B');

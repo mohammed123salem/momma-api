@@ -9,6 +9,7 @@ REST API for the Momma store, built with Node.js, Express and Firestore.
 - Delivery fees by area, and free delivery over an amount, set by the admin
 - Coupons with limits, once per customer, returned when an order is cancelled
 - Safe retries: the same request never creates two orders
+- Error reports from the app and the server, grouped, with personal details removed
 - Input validation, rate limiting and one error format
 - Tests that run without touching the real database
 
@@ -23,6 +24,7 @@ REST API for the Momma store, built with Node.js, Express and Firestore.
 | POST | `/orders/:id/rating` | yes | Rate, after delivery |
 | POST | `/orders/:id/status` | admin | Change the status |
 | POST | `/coupons/check` | user | See what a coupon gives |
+| POST | `/errors` | no | Report an app error |
 | POST | `/account/delete` | user | Delete the account and its personal data |
 
 Errors look like `{ "error": { "code": "price_changed", "message": "..." } }`.

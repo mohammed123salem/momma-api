@@ -12,6 +12,10 @@ const texts = {
     isArabic(lang)
       ? ['طلب جديد', `الطلب ${order.number} بقيمة ${money(order.total)}`]
       : ['New order', `Order ${order.number} for ${money(order.total)}`],
+  newError: ({ message }, lang) =>
+    isArabic(lang)
+      ? ['خطأ جديد في التطبيق', message.slice(0, 120)]
+      : ['New error in the app', message.slice(0, 120)],
   orderCancelled: (order, lang) =>
     isArabic(lang)
       ? ['ألغى زبون طلبه', `الطلب ${order.number}. لا تجهّزه.`]

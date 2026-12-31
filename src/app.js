@@ -6,10 +6,11 @@ import { deleteAccount } from './account.js';
 import { requireUser } from './auth.js';
 import { cors } from './cors.js';
 import { checkCoupon } from './coupons.js';
-import { ApiError, errorHandler } from './errors.js';
+import { ApiError, createErrorHandler } from './errors.js';
 import { createNotifier } from './notify.js';
+import { saveReport } from './reports.js';
 import { cancelOrder, createOrder, listProducts, rateOrder, setOrderStatus } from './store.js';
-import { couponCheck, newOrder, newRating, newStatus, orderId, parse } from './validation.js';
+import { couponCheck, newOrder, newRating, newReport, newStatus, orderId, parse } from './validation.js';
 
 // بناء التطبيق منفصل عن تشغيله، عشان الفحوصات تستخدمه بدون سيرفر حقيقي.
 export function createApp({ db, auth, messaging }) {
@@ -26,7 +27,7 @@ export function createApp({ db, auth, messaging }) {
   app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
   // حد أقصى للطلبات من نفس العنوان بالدقيقة.
-  const limitPerMinute = (limit) =>
+  const limitPerMinute = (limit, options) =>
     rateLimit({
       windowMs: 60_000,
       limit,
@@ -34,6 +35,7 @@ export function createApp({ db, auth, messaging }) {
       legacyHeaders: false,
       handler: (req, res, next) =>
         next(new ApiError(429, 'too_many_requests', 'Too many requests. Wait a minute.')),
+      ...options,
     });
   app.use(limitPerMinute(100));
 
@@ -79,6 +81,24 @@ export function createApp({ db, auth, messaging }) {
     res.json({ coupon: await checkCoupon(db, req.user, code) });
   });
 
+  // المدير بيوصله إشعار أول مرة بس، مش كل ما يتكرر نفس الخطأ.
+  async function report(input) {
+    const { id, message, isNew } = await saveReport(db, input);
+    if (isNew) notify.toAdmins('newError', { id, message });
+  }
+
+  // بدون تسجيل دخول، لأن الخطأ ممكن يصير قبله. عشان هيك في حدّين:
+  // 10 بالدقيقة من نفس العنوان، و200 باليوم من الكل.
+  const dailyReports = limitPerMinute(200, {
+    windowMs: 24 * 60 * 60_000,
+    keyGenerator: () => 'all',
+    standardHeaders: false,
+  });
+  app.post('/errors', limitPerMinute(10), dailyReports, async (req, res) => {
+    await report(parse(newReport, req.body));
+    res.status(201).json({ saved: true });
+  });
+
   app.post('/account/delete', requireUser(auth), async (req, res) => {
     const cancelled = await deleteAccount(db, auth, req.user);
     for (const order of cancelled) notify.toAdmins('orderCancelled', order);
@@ -86,6 +106,18 @@ export function createApp({ db, auth, messaging }) {
   });
 
   app.use((req, res, next) => next(new ApiError(404, 'not_found', 'Route not found.')));
-  app.use(errorHandler);
+  app.use(
+    createErrorHandler((error, req) => {
+      const input = {
+        message: String(error?.message || error).slice(0, 500),
+        stack: String(error?.stack ?? '').slice(0, 4000),
+        where: `${req.method} ${req.path}`.slice(0, 200),
+        platform: 'server',
+        version: '',
+      };
+      // إذا قاعدة البيانات هي المشكلة، الخطأ بيضل بسجل السيرفر.
+      report(input).catch((failure) => console.error('Report failed:', failure));
+    }),
+  );
   return app;
 }
