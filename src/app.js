@@ -5,10 +5,11 @@ import helmet from 'helmet';
 import { deleteAccount } from './account.js';
 import { requireUser } from './auth.js';
 import { cors } from './cors.js';
+import { checkCoupon } from './coupons.js';
 import { ApiError, errorHandler } from './errors.js';
 import { createNotifier } from './notify.js';
 import { cancelOrder, createOrder, listProducts, rateOrder, setOrderStatus } from './store.js';
-import { newOrder, newRating, newStatus, orderId, parse } from './validation.js';
+import { couponCheck, newOrder, newRating, newStatus, orderId, parse } from './validation.js';
 
 // بناء التطبيق منفصل عن تشغيله، عشان الفحوصات تستخدمه بدون سيرفر حقيقي.
 export function createApp({ db, auth, messaging }) {
@@ -25,16 +26,16 @@ export function createApp({ db, auth, messaging }) {
   app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
   // حد أقصى للطلبات من نفس العنوان بالدقيقة.
-  app.use(
+  const limitPerMinute = (limit) =>
     rateLimit({
       windowMs: 60_000,
-      limit: 100,
+      limit,
       standardHeaders: true,
       legacyHeaders: false,
       handler: (req, res, next) =>
         next(new ApiError(429, 'too_many_requests', 'Too many requests. Wait a minute.')),
-    }),
-  );
+    });
+  app.use(limitPerMinute(100));
 
   app.get('/products', async (req, res) => {
     res.json({ products: await listProducts(db) });
@@ -71,6 +72,12 @@ export function createApp({ db, auth, messaging }) {
   });
 
   app.use('/orders', orders);
+
+  // حد أقل، عشان ما حدا يجرّب أكواد كثيرة لحد ما يلاقي وحدة شغالة.
+  app.post('/coupons/check', limitPerMinute(10), requireUser(auth), async (req, res) => {
+    const { code } = parse(couponCheck, req.body);
+    res.json({ coupon: await checkCoupon(db, req.user, code) });
+  });
 
   app.post('/account/delete', requireUser(auth), async (req, res) => {
     const cancelled = await deleteAccount(db, auth, req.user);

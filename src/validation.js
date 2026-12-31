@@ -2,7 +2,15 @@ import { z } from 'zod';
 import { ApiError } from './errors.js';
 
 // شكل البيانات المقبولة. أي إشي بيجي من برا ما بنثق فيه قبل ما نفحصه.
-// لاحظ: ما في حقل سعر. لو حدا بعت سعر، بيتم تجاهله.
+// لاحظ: ما في حقل سعر ولا خصم. لو حدا بعتهم، بيتم تجاهله.
+const couponCode = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z0-9]{3,20}$/);
+
+export const couponCheck = z.object({ code: couponCode });
+
 export const newOrder = z.object({
   requestId: z.string().regex(/^[A-Za-z0-9]{20}$/),
   items: z
@@ -18,6 +26,7 @@ export const newOrder = z.object({
   payment: z.enum(['cash', 'card']),
   address: z.string().trim().min(1).max(300),
   zoneId: z.string().regex(/^[A-Za-z0-9]{1,40}$/).optional(),
+  coupon: couponCode.optional(),
   expectedTotal: z.number().int().nonnegative(),
 });
 

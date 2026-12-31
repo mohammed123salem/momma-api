@@ -232,6 +232,64 @@ test('delivery is free from the chosen amount', async () => {
   assert.equal(json.order.shipping, 0);
 });
 
+test('a coupon takes money off, once per customer', async () => {
+  db.data.coupons = {
+    SAVE10: { type: 'percent', value: 10, minSubtotal: 100, maxUses: 2, used: 0, expires: null, active: true },
+  };
+  db.data.admins = { omar: {} };
+  const check = (code, token = 'sara') => call('POST', '/coupons/check', { token, body: { code } });
+  const second = ID.replace('A', 'B');
+  const withCoupon = { coupon: 'save10 ', expectedTotal: 113 }; // 120 - 12 + 5
+  const { SAVE10 } = db.data.coupons;
+
+  const { json } = await check(' save10');
+  assert.deepEqual(json.coupon, { code: 'SAVE10', type: 'percent', value: 10, minSubtotal: 100 });
+  // الخصم من السيرفر، مش من التطبيق.
+  assert.equal((await place({ ...withCoupon, expectedTotal: 1, discount: 124 })).json.error.code, 'price_changed');
+  assert.equal(SAVE10.used, 0);
+
+  const placed = (await place(withCoupon)).json.order;
+  assert.deepEqual([placed.coupon, placed.discount, placed.total], ['SAVE10', 12, 113]);
+  assert.equal((await place(withCoupon)).status, 200); // إعادة محاولة
+  assert.equal(SAVE10.used, 1);
+  assert.equal((await check('SAVE10')).json.error.code, 'coupon_used');
+  assert.equal((await place({ ...withCoupon, requestId: second })).json.error.code, 'coupon_used');
+
+  // الإلغاء بيرجّعه، والرجوع عن الإلغاء بياخده من جديد.
+  const set = (status) => call('POST', `/orders/${ID}/status`, { token: 'omar', body: { status } });
+  await set('cancelled');
+  assert.equal(SAVE10.used, 0);
+  assert.equal((await check('SAVE10')).status, 200);
+  await set('preparing');
+  assert.equal(SAVE10.used, 1);
+  assert.equal((await check('SAVE10')).json.error.code, 'coupon_used');
+
+  // حذف الحساب بيمسح سجل الاستخدام كمان.
+  await call('POST', '/account/delete', { token: 'sara' });
+  assert.deepEqual(db.data.couponUses, {});
+});
+
+test('coupons that should not work do not', async () => {
+  const base = { type: 'amount', value: 200, minSubtotal: 0, maxUses: null, used: 0, expires: null, active: true };
+  db.data.coupons = {
+    BIG: base,
+    OFF: { ...base, active: false },
+    OLD: { ...base, expires: new Date(Date.now() - 1000) },
+    FULL: { ...base, maxUses: 3, used: 3 },
+    RICH: { ...base, minSubtotal: 121 },
+  };
+  for (const code of ['OFF', 'OLD', 'FULL', 'NOPE']) {
+    const { json } = await place({ coupon: code });
+    assert.equal(json.error.code, 'coupon_invalid', code);
+  }
+  assert.equal((await place({ coupon: 'RICH' })).json.error.code, 'coupon_min');
+  assert.equal((await place({ coupon: 'a/b' })).status, 400);
+  assert.deepEqual(db.data.orders, {});
+  // خصم أكبر من السعر: المنتجات مجانية، والتوصيل بيضل.
+  const { json } = await place({ coupon: 'BIG', expectedTotal: 5 });
+  assert.equal(json.order.discount, 120);
+});
+
 test('cancelling puts the items back once', async () => {
   db.data.products.dress.stock = { M: 3 };
   await place();

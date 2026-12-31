@@ -47,6 +47,7 @@ export class FakeDb {
           const old = merge ? this.data[ref.name][ref.id] : {};
           this.data[ref.name][ref.id] = { ...old, ...value };
         }),
+      delete: (ref) => writes.push(() => delete this.data[ref.name]?.[ref.id]),
       update: (ref, value) =>
         writes.push(() => Object.assign(this.data[ref.name][ref.id], value)),
     });

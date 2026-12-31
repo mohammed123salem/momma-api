@@ -26,8 +26,10 @@ export async function deleteAccount(db, auth, user) {
     if (result.cancelled) cancelled.push(result.order);
   }
 
-  for (const { id } of (await mine('devices')).docs) {
-    await db.collection('devices').doc(id).delete();
+  for (const name of ['devices', 'couponUses']) {
+    for (const { id } of (await mine(name)).docs) {
+      await db.collection(name).doc(id).delete();
+    }
   }
   await db.collection('users').doc(user.uid).delete();
 

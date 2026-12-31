@@ -1,3 +1,4 @@
+import { moveCoupon, useCoupon } from './coupons.js';
 import { quoteDelivery } from './delivery.js';
 import { ApiError } from './errors.js';
 
@@ -56,7 +57,9 @@ export async function createOrder(db, user, input, now = new Date()) {
 
     const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
     const { fee, zone } = quoteDelivery(settings, input.zoneId, subtotal);
-    const total = subtotal + fee;
+    // التوصيل المجاني على المجموع قبل الخصم، عشان الكوبون ما يخسّر الزبون إياه.
+    const coupon = await useCoupon(db, tx, user, input.coupon, subtotal, now);
+    const total = subtotal - coupon.discount + fee;
     // المستخدم وافق على إجمالي معيّن. إذا تغيّر، لازم يشوف الجديد ويوافق.
     if (total !== input.expectedTotal) {
       throw new ApiError(409, 'price_changed', `The total is now ${total}.`);
@@ -71,6 +74,8 @@ export async function createOrder(db, user, input, now = new Date()) {
       items,
       shipping: fee,
       zone,
+      coupon: input.coupon ?? null,
+      discount: coupon.discount,
       total,
       payment: input.payment,
       address: input.address,
@@ -82,6 +87,7 @@ export async function createOrder(db, user, input, now = new Date()) {
     };
     tx.set(orderRef, order);
     writeStock(db, tx, stock);
+    coupon.save();
     tx.set(userRef, { cart: [] }, { merge: true });
     return { created: true, order: toJson(input.requestId, order) };
   });
@@ -129,7 +135,7 @@ export async function wipeOrder(db, user, id, onTheWay) {
     // ممكن الحالة تغيرت من بعد ما فحصناها.
     if (order.status === 'onTheWay') throw onTheWay();
     cancelled = order.status === 'preparing';
-    const { changes, stock } = cancelled
+    const { changes, stock, saveCoupon } = cancelled
       ? await changeStatus(db, tx, order, 'cancelled')
       : { changes: {} };
     return {
@@ -143,6 +149,7 @@ export async function wipeOrder(db, user, id, onTheWay) {
         review: '',
       },
       stock,
+      saveCoupon,
     };
   });
   return { cancelled, order };
@@ -189,6 +196,7 @@ async function changeStatus(db, tx, order, status) {
   return {
     changes: { status },
     stock: moveStock(products, order.items, isCancelled ? 1 : -1),
+    saveCoupon: await moveCoupon(db, tx, order, isCancelled),
   };
 }
 
@@ -205,9 +213,10 @@ async function changeOrder(db, id, decide) {
   const ref = db.collection('orders').doc(id);
   return db.runTransaction(async (tx) => {
     const order = (await tx.get(ref)).data();
-    const { changes, stock = new Map() } = await decide(tx, order);
+    const { changes, stock = new Map(), saveCoupon = () => {} } = await decide(tx, order);
     tx.update(ref, changes);
     writeStock(db, tx, stock);
+    saveCoupon();
     return toJson(id, { ...order, ...changes });
   });
 }
