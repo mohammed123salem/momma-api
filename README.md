@@ -20,6 +20,7 @@ REST API for the Momma store, built with Node.js, Express and Firestore.
 | POST | `/orders/:id/cancel` | yes | Cancel, before it ships |
 | POST | `/orders/:id/rating` | yes | Rate, after delivery |
 | POST | `/orders/:id/status` | admin | Change the status |
+| POST | `/account/delete` | user | Delete the account and its personal data |
 
 Errors look like `{ "error": { "code": "price_changed", "message": "..." } }`.
 

@@ -13,7 +13,14 @@ const users = {
   omar: { uid: 'omar', email_verified: true },
   unverified: { uid: 'new', email_verified: false },
 };
+let deletedUsers = [];
 const auth = {
+  async deleteUser(uid) {
+    if (deletedUsers.includes(uid)) {
+      throw Object.assign(new Error('gone'), { code: 'auth/user-not-found' });
+    }
+    deletedUsers.push(uid);
+  },
   async verifyIdToken(token) {
     if (users[token]) return users[token];
     throw Object.assign(new Error('bad token'), { code: 'auth/argument-error' });
@@ -55,6 +62,7 @@ after(() => server.close());
 
 beforeEach(() => {
   sent = [];
+  deletedUsers = [];
   db.data = {
     products: {
       dress: { name: 'Dress', nameAr: 'فستان', price: 64, sizes: ['S', 'M'], order: 1 },
@@ -277,6 +285,50 @@ test('an order succeeds even when notifications fail', async (t) => {
   assert.equal((await place()).status, 201);
   await notifications();
   assert.equal(console.error.mock.callCount(), 1);
+});
+
+test('deleting an account removes the person and keeps the sale', async () => {
+  const remove = () => call('POST', '/account/delete', { token: 'sara' });
+  const other = ID.replace('A', 'B');
+  db.data.admins = { omar: {} };
+  db.data.devices = {
+    saraPhone: { userId: 'sara', lang: 'en' },
+    omarPhone: { userId: 'omar', lang: 'en' },
+  };
+  db.data.users.omar = { name: 'Omar', phone: '2' };
+  db.data.products.dress.stock = { M: 5 };
+
+  await place(); // رح يتوصّل
+  await place({ requestId: other }); // لسا قيد التجهيز
+  await place({ requestId: ID.replace('A', 'C') }, 'omar');
+  db.data.orders[ID].status = 'onTheWay';
+  assert.equal((await remove()).json.error.code, 'order_on_the_way');
+  assert.equal(db.data.orders[other].status, 'preparing'); // ما انلمس إشي
+  assert.ok(db.data.users.sara);
+
+  Object.assign(db.data.orders[ID], { status: 'delivered', rating: 5, review: 'I am Sara' });
+  await notifications();
+  assert.equal((await remove()).status, 200);
+
+  assert.deepEqual(deletedUsers, ['sara']);
+  assert.equal(db.data.users.sara, undefined);
+  assert.deepEqual(Object.keys(db.data.devices), ['omarPhone']);
+  const saved = [db.data.orders[ID], db.data.orders[other]];
+  assert.doesNotMatch(JSON.stringify(saved), /sara|Sample Street/i);
+  assert.deepEqual(saved.map((o) => [o.status, o.total]), [['delivered', 125], ['cancelled', 125]]);
+  assert.equal(db.data.products.dress.stock.M, 3); // رجعت قطعة الطلب الملغي بس
+  assert.deepEqual(await notifications(), ['omarPhone: A customer cancelled']);
+  assert.equal(db.data.orders[ID.replace('A', 'C')].customer, 'Omar'); // طلبات غيرها زي ما هي
+
+  assert.equal((await remove()).status, 200); // إعادة المحاولة ما بتخرب إشي
+});
+
+test('admins and strangers cannot delete accounts', async () => {
+  db.data.admins = { omar: {} };
+  const remove = (token) => call('POST', '/account/delete', { token });
+  assert.equal((await remove('omar')).json.error.code, 'admin_account');
+  assert.equal((await remove()).status, 401);
+  assert.deepEqual(deletedUsers, []);
 });
 
 test('unknown routes and broken JSON give clean errors', async () => {

@@ -2,6 +2,7 @@ import express from 'express';
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 
+import { deleteAccount } from './account.js';
 import { requireUser } from './auth.js';
 import { cors } from './cors.js';
 import { ApiError, errorHandler } from './errors.js';
@@ -70,6 +71,12 @@ export function createApp({ db, auth, messaging }) {
   });
 
   app.use('/orders', orders);
+
+  app.post('/account/delete', requireUser(auth), async (req, res) => {
+    const cancelled = await deleteAccount(db, auth, req.user);
+    for (const order of cancelled) notify.toAdmins('orderCancelled', order);
+    res.json({ deleted: true });
+  });
 
   app.use((req, res, next) => next(new ApiError(404, 'not_found', 'Route not found.')));
   app.use(errorHandler);

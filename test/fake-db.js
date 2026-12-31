@@ -12,7 +12,8 @@ export class FakeDb {
         name,
         id,
         read: () => read(id),
-        delete: async () => delete this.data[name][id],
+        get: async () => read(id),
+        delete: async () => delete this.data[name]?.[id],
       }),
       get: async () => ({ docs: Object.keys(this.data[name] ?? {}).map(read) }),
       where: (field, op, values) => ({

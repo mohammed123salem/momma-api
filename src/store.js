@@ -119,6 +119,25 @@ export async function setOrderStatus(db, user, id, status) {
   return { order, ...result };
 }
 
+// عند حذف الحساب: بنمسح بيانات صاحب الطلب، وبنلغيه إذا لسا ما طلع.
+export async function wipeOrder(db, user, id, onTheWay) {
+  let cancelled = false;
+  const order = await changeOrder(db, id, async (tx, order) => {
+    checkOwner(order, user);
+    // ممكن الحالة تغيرت من بعد ما فحصناها.
+    if (order.status === 'onTheWay') throw onTheWay();
+    cancelled = order.status === 'preparing';
+    const { changes, stock } = cancelled
+      ? await changeStatus(db, tx, order, 'cancelled')
+      : { changes: {} };
+    return {
+      changes: { ...changes, userId: 'deleted', customer: '', phone: '', address: '', review: '' },
+      stock,
+    };
+  });
+  return { cancelled, order };
+}
+
 // ---------- المخزون ----------
 // شكله بالمنتج: stock: { S: 5, M: 0 }. المقاس اللي مش مكتوب ما إله حد.
 
