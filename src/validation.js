@@ -17,6 +17,7 @@ export const newOrder = z.object({
     .max(50),
   payment: z.enum(['cash', 'card']),
   address: z.string().trim().min(1).max(300),
+  zoneId: z.string().regex(/^[A-Za-z0-9]{1,40}$/).optional(),
   expectedTotal: z.number().int().nonnegative(),
 });
 

@@ -1,8 +1,7 @@
+import { quoteDelivery } from './delivery.js';
 import { ApiError } from './errors.js';
 
 // منطق المتجر، معزول عن Express. بياخد db من برا، فبنقدر نفحصه بقاعدة بيانات وهمية.
-
-export const SHIPPING_FEE = 5;
 
 export async function listProducts(db) {
   const result = await db.collection('products').orderBy('order').get();
@@ -25,6 +24,7 @@ export async function createOrder(db, user, input, now = new Date()) {
     }
 
     const profile = (await tx.get(userRef)).data() ?? {};
+    const settings = (await tx.get(db.collection('settings').doc('delivery'))).data();
 
     // نفس المنتج بمقاسين بيتقرأ مرة وحدة.
     const products = new Map();
@@ -55,7 +55,8 @@ export async function createOrder(db, user, input, now = new Date()) {
     });
 
     const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    const total = subtotal + SHIPPING_FEE;
+    const { fee, zone } = quoteDelivery(settings, input.zoneId, subtotal);
+    const total = subtotal + fee;
     // المستخدم وافق على إجمالي معيّن. إذا تغيّر، لازم يشوف الجديد ويوافق.
     if (total !== input.expectedTotal) {
       throw new ApiError(409, 'price_changed', `The total is now ${total}.`);
@@ -68,7 +69,8 @@ export async function createOrder(db, user, input, now = new Date()) {
       number: `M-${input.requestId.slice(0, 6).toUpperCase()}`,
       date: now,
       items,
-      shipping: SHIPPING_FEE,
+      shipping: fee,
+      zone,
       total,
       payment: input.payment,
       address: input.address,
@@ -131,7 +133,15 @@ export async function wipeOrder(db, user, id, onTheWay) {
       ? await changeStatus(db, tx, order, 'cancelled')
       : { changes: {} };
     return {
-      changes: { ...changes, userId: 'deleted', customer: '', phone: '', address: '', review: '' },
+      changes: {
+        ...changes,
+        userId: 'deleted',
+        customer: '',
+        phone: '',
+        address: '',
+        zone: null,
+        review: '',
+      },
       stock,
     };
   });

@@ -197,6 +197,41 @@ test('an order takes from stock, and never more than there is', async () => {
   assert.equal(db.data.products.dress.stock.M, 0);
 });
 
+test('delivery is priced by area', async () => {
+  db.data.settings = {
+    delivery: {
+      zones: [
+        { id: 'gaza', name: 'Gaza', nameAr: 'غزة', fee: 3 },
+        { id: 'rafah', name: 'Rafah', nameAr: 'رفح', fee: 8 },
+      ],
+      freeOver: null,
+    },
+  };
+  // بدون منطقة، أو منطقة مش موجودة: ما منخمّن السعر.
+  assert.equal((await place()).json.error.code, 'choose_zone');
+  assert.equal((await place({ zoneId: 'mars' })).json.error.code, 'choose_zone');
+  assert.equal((await place({ zoneId: 'a/b' })).status, 400);
+  // الزبون اختار البعيدة وبعت سعر القريبة.
+  assert.equal((await place({ zoneId: 'rafah', expectedTotal: 123 })).json.error.code, 'price_changed');
+  assert.deepEqual(db.data.orders, {});
+
+  const { json } = await place({ zoneId: 'rafah', expectedTotal: 128 }); // 120 + 8
+  assert.equal(json.order.shipping, 8);
+  assert.deepEqual(json.order.zone, { id: 'rafah', name: 'Rafah', nameAr: 'رفح' });
+
+  // حذف الحساب بيمسح المنطقة كمان.
+  await call('POST', '/account/delete', { token: 'sara' });
+  assert.equal(db.data.orders[ID].zone, null);
+});
+
+test('delivery is free from the chosen amount', async () => {
+  db.data.settings = { delivery: { zones: [], freeOver: 121 } };
+  assert.equal((await place()).json.order.shipping, 5); // 120 أقل من الحد
+  db.data.settings.delivery.freeOver = 120;
+  const { json } = await place({ requestId: ID.replace('A', 'B'), expectedTotal: 120 });
+  assert.equal(json.order.shipping, 0);
+});
+
 test('cancelling puts the items back once', async () => {
   db.data.products.dress.stock = { M: 3 };
   await place();
